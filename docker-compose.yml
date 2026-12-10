@@ -1,0 +1,111 @@
+# CyberEarth — self-hosted on a Windows laptop with Docker Desktop (WSL2).
+#
+#   docker compose up -d --build                 start (and rebuild after code changes)
+#   docker compose --profile tunnel up -d         also start the optional Cloudflare quick tunnel
+#   docker compose ps / logs -f backend           status / live logs
+#
+# Ports (only Caddy publishes any; the backend, web app and database are never reachable directly):
+#   127.0.0.1:8080  this laptop only, no password            -> http://localhost:8080
+#   LAN_BIND:8443   other devices on your Wi-Fi, HTTPS + password (off until LAN_BIND=0.0.0.0)
+
+name: cyberearth
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"   # log rotation: at most 3 x 10 MB per container
+    max-file: "3"
+
+x-hardening: &hardening
+  restart: unless-stopped        # comes back after crashes, reboots and Docker Desktop restarts
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  logging: *logging
+
+services:
+  backend:
+    <<: *hardening
+    build: ./backend
+    image: cyberearth-backend:local
+    env_file: .env
+    environment:
+      CORS_ORIGIN: ""                      # same origin through Caddy: no cross-origin access
+      BACKUP_DIR: /backups
+      REPORT_PATH: /backups/api-validation-report.md
+    volumes:
+      - cyberearth-data:/data              # SQLite database + GeoLite2 files (persistent)
+      - ./backups:/backups                 # daily database backups, visible in Windows
+      - ./.env:/app/.env:ro                # keys edited in .env are picked up without a restart
+    read_only: true
+    tmpfs: ["/tmp"]
+    cpus: "1.0"
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+    stop_grace_period: 20s
+
+  web:
+    <<: *hardening
+    build: ./web
+    image: cyberearth-web:local
+    cpus: "0.5"
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  caddy:
+    <<: *hardening
+    image: caddy:2
+    cap_add: ["NET_BIND_SERVICE"]
+    ports:
+      - "127.0.0.1:${LOCAL_PORT:-8080}:80"
+      - "${LAN_BIND:-127.0.0.1}:${LAN_PORT:-8443}:8443"
+    environment:
+      LAN_HOST: ${LAN_HOST:-localhost}
+      # Sign-in is checked by the backend (DASHBOARD_USER / DASHBOARD_PASSWORD_HASH in .env);
+      # with no password set, nobody can sign in.
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cpus: "0.5"
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/healthz"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      backend:
+        condition: service_healthy
+      web:
+        condition: service_started
+
+  # Optional, temporary client demo: free Cloudflare quick tunnel -> https://<random>.trycloudflare.com.
+  # No account, domain, card or port forwarding (outbound connection only). Visitors land on the
+  # CyberEarth sign-in page; Caddy's :8081 entrance blocks /api/admin/* and strips Authorization.
+  # Start / stop with scripts\tunnel.ps1 (it refuses to start unless sign-in is configured and enforced).
+  tunnel:
+    <<: *hardening
+    image: cloudflare/cloudflared:2026.12.0
+    command: ["tunnel", "--no-autoupdate", "--url", "http://caddy:8081"]
+    profiles: ["tunnel"]
+    cpus: "0.25"
+    mem_limit: 128m
+    depends_on: [caddy]
+
+volumes:
+  cyberearth-data:
+  caddy-data:
+  caddy-config:

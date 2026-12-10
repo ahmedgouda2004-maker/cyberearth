@@ -1,0 +1,12 @@
+# Copy to %UserProfile%\.wslconfig, then run "wsl --shutdown" and restart Docker Desktop.
+# Caps the whole Docker Desktop / WSL2 virtual machine so the laptop stays responsive.
+# CyberEarth's containers need about 0.6 GB together; 3 GB leaves room for image builds.
+[wsl2]
+memory=3GB
+processors=2
+swap=2GB
+
+[experimental]
+# give unused memory back to Windows gradually
+autoMemoryReclaim=gradual
+sparseVhd=true

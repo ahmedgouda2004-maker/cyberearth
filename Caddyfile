@@ -1,0 +1,84 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+# Shared by every entrance. Sign-in is enforced by the backend:
+#   /api/* and /socket.io/*  -> the backend checks the session itself (401 / refused handshake)
+#   dashboard pages          -> forward_auth asks the backend first; no session = redirect to /login
+#   /login + its static assets are the only public pages.
+(common) {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), usb=()"
+		Cross-Origin-Opener-Policy same-origin
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'"
+		-Server
+		-X-Powered-By
+	}
+	handle /healthz {
+		respond "ok" 200
+	}
+	handle /api/* {
+		reverse_proxy backend:4000 {
+			header_up X-Client-IP {vars.client_ip}
+			header_up X-Forwarded-Proto {vars.proto}
+		}
+	}
+	handle /socket.io/* {
+		reverse_proxy backend:4000 {
+			header_up X-Client-IP {vars.client_ip}
+			header_up X-Forwarded-Proto {vars.proto}
+		}
+	}
+	@public path /login /_next/static/* /favicon.ico
+	handle @public {
+		reverse_proxy web:3000
+	}
+	handle {
+		forward_auth backend:4000 {
+			uri /api/auth/check
+			header_up X-Client-IP {vars.client_ip}
+			header_up X-Forwarded-Proto {vars.proto}
+		}
+		reverse_proxy web:3000
+	}
+}
+
+# Entrances reached from other devices: no admin API, and no Authorization header
+# (so the local ADMIN_TOKEN can never be used from outside).
+(remote) {
+	request_header -Authorization
+	handle /api/admin/* {
+		respond 404
+	}
+}
+
+# 1) This laptop only: Docker publishes it on 127.0.0.1:8080.
+:80 {
+	vars client_ip {remote_host}
+	vars proto http
+	import common
+}
+
+# 2) Cloudflare tunnel connects here (HTTPS at Cloudflare). Never published to the host.
+#    CF-Connecting-IP is set by Cloudflare's edge, so visitors cannot fake it.
+:8081 {
+	vars client_ip {http.request.header.CF-Connecting-IP}
+	vars proto https
+	import remote
+	import common
+}
+
+# 3) Other devices on the same Wi-Fi: HTTPS with Caddy's own certificate.
+https://{$LAN_HOST}:8443 {
+	tls internal
+	vars client_ip {remote_host}
+	vars proto https
+	import remote
+	import common
+}

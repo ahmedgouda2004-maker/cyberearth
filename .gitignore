@@ -1,0 +1,19 @@
+# secrets and local data: never commit
+.env
+.env.*
+!.env.example
+backups/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.mmdb
+api-validation-report.md
+
+# build output
+node_modules/
+dist/
+.next/
+out/
+*.log
+*.tsbuildinfo
